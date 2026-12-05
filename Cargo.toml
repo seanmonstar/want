@@ -10,7 +10,7 @@ documentation = "https://docs.rs/want"
 edition = "2018"
 
 [dependencies]
-try-lock = "0.2.4"
+spin = { version = "0.10.1", default-features = false, features = ["spin_mutex"] }
 
 [dev-dependencies]
 tokio-executor = "0.2.0-alpha.2"

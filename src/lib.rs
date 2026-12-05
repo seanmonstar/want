@@ -86,19 +86,19 @@ use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-// SeqCst is the only ordering used to ensure accessing the state and
-// TryLock are never re-ordered.
+// State transitions stay in a single sequentially consistent order.
+// The spin mutex protects the parked waker with acquire/release ordering.
 use std::sync::atomic::Ordering::SeqCst;
 use std::task::{self, Poll, Waker};
 
 
-use try_lock::TryLock;
+use spin::mutex::SpinMutex;
 
 /// Create a new `want` channel.
 pub fn new() -> (Giver, Taker) {
     let inner = Arc::new(Inner {
         state: AtomicUsize::new(State::Idle.into()),
-        task: TryLock::new(None),
+        task: SpinMutex::new(None),
     });
     let inner2 = inner.clone();
     (
@@ -168,7 +168,7 @@ impl From<usize> for State {
 
 struct Inner {
     state: AtomicUsize,
-    task: TryLock<Option<Waker>>,
+    task: SpinMutex<Option<Waker>>,
 }
 
 // ===== impl Giver ======
@@ -189,6 +189,7 @@ impl Giver {
     ///
     /// After knowing that the Taker is wanting, the state can be reset by
     /// calling [`give`](Giver::give).
+    #[inline]
     pub fn poll_want(&mut self, cx: &mut task::Context<'_>) -> Poll<Result<(), Closed>> {
         loop {
             let state = self.inner.state.load(SeqCst).into();
@@ -201,7 +202,7 @@ impl Giver {
                 },
                 State::Idle | State::Give => {
                     // Taker doesn't want anything yet, so park.
-                    if let Some(mut locked) = self.inner.task.try_lock_explicit(SeqCst, SeqCst) {
+                    if let Some(mut locked) = self.inner.task.try_lock() {
 
                         // While we have the lock, try to set to GIVE.
                         let old = self.inner.state.compare_exchange(
@@ -357,7 +358,7 @@ impl Taker {
             State::Idle | State::Want | State::Closed => (),
             State::Give => {
                 loop {
-                    if let Some(mut locked) = self.inner.task.try_lock_explicit(SeqCst, SeqCst) {
+                    if let Some(mut locked) = self.inner.task.try_lock() {
                         if let Some(task) = locked.take() {
                             drop(locked);
                             task.wake();
